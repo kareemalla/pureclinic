@@ -7,7 +7,7 @@ const router = express.Router();
 // Get Company Settings
 router.get("/", authenticateToken, async (req, res) => {
   try {
-    const [rows] = await pool.query(
+    const { rows } = await pool.query(
       "SELECT * FROM company_settings WHERE id = 1",
     );
     if (rows.length === 0) {
@@ -53,11 +53,11 @@ router.put("/", requireAdmin, async (req, res) => {
     }
 
     await pool.query(
-      "UPDATE company_settings SET total_shares = ?, available_shares = ?, share_price = ?, fee_percentage = ? WHERE id = 1",
+      "UPDATE company_settings SET total_shares = $1, available_shares = $2, share_price = $3, fee_percentage = $4 WHERE id = 1",
       [total_shares, available_shares, share_price, fee_percentage],
     );
 
-    const [updated] = await pool.query(
+    const { rows: updated } = await pool.query(
       "SELECT * FROM company_settings WHERE id = 1",
     );
     res.json({

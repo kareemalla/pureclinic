@@ -11,7 +11,7 @@ router.get("/calculator", authenticateToken, async (req, res) => {
     if (requestedShares < 0)
       return res.status(400).json({ error: "عدد الأسهم غير صالح" });
 
-    const [settingsRows] = await pool.query(
+    const { rows: settingsRows } = await pool.query(
       "SELECT share_price, fee_percentage FROM company_settings WHERE id = 1",
     );
     const settings = settingsRows[0];
@@ -44,7 +44,7 @@ router.get("/", authenticateToken, async (req, res) => {
     let params = [];
 
     if (req.user.role === "USER") {
-      sql += " WHERE spr.shareholder_id = ?";
+      sql += " WHERE spr.shareholder_id = $1";
       params.push(req.user.shareholder_id);
     } else if (req.user.role !== "ADMIN") {
       return res.status(403).json({ error: "صلاحيات غير كافية" });
@@ -52,7 +52,7 @@ router.get("/", authenticateToken, async (req, res) => {
 
     sql += " ORDER BY spr.created_at DESC";
 
-    const [requests] = await pool.query(sql, params);
+    const { rows: requests } = await pool.query(sql, params);
     res.json(requests);
   } catch (error) {
     console.error("Get shareholder purchases error:", error);
@@ -74,7 +74,7 @@ router.post("/", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "عدد الأسهم المطلوبة غير صالح" });
     }
 
-    const [settingsRows] = await pool.query(
+    const { rows: settingsRows } = await pool.query(
       "SELECT share_price, fee_percentage FROM company_settings WHERE id = 1",
     );
     const settings = settingsRows[0];
@@ -90,7 +90,7 @@ router.post("/", authenticateToken, async (req, res) => {
       `
             INSERT INTO shareholder_purchase_requests 
             (shareholder_id, requested_shares, share_price, fee_percentage, amount_before_fee, fee_amount, final_amount, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')
         `,
       [
         shareholderId,
@@ -112,66 +112,65 @@ router.post("/", authenticateToken, async (req, res) => {
 
 // Approve purchase request (Admin only)
 router.post("/:id/approve", requireAdmin, async (req, res) => {
-  const connection = await pool.getConnection();
+  const client = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await client.query("BEGIN");
 
     const requestId = req.params.id;
 
-    const [reqRows] = await connection.query(
-      "SELECT * FROM shareholder_purchase_requests WHERE id = ? FOR UPDATE",
+    const { rows: reqRows } = await client.query(
+      "SELECT * FROM shareholder_purchase_requests WHERE id = $1 FOR UPDATE",
       [requestId],
     );
     if (reqRows.length === 0) {
-      await connection.rollback();
-      connection.release();
+      await client.query("ROLLBACK");
+      client.release();
       return res.status(404).json({ error: "طلب الشراء غير موجود" });
     }
 
     const purchaseRequest = reqRows[0];
     if (purchaseRequest.status !== "PENDING") {
-      await connection.rollback();
-      connection.release();
+      await client.query("ROLLBACK");
+      client.release();
       return res
         .status(400)
         .json({ error: "هذا الطلب تم التعامل معه بالفعل." });
     }
 
     // Add shares to shareholder
-    const [shRows] = await connection.query(
-      "SELECT current_shares FROM shareholders WHERE id = ? FOR UPDATE",
+    const { rows: shRows } = await client.query(
+      "SELECT current_shares FROM shareholders WHERE id = $1 FOR UPDATE",
       [purchaseRequest.shareholder_id],
     );
     if (shRows.length === 0) {
-      await connection.rollback();
-      connection.release();
+      await client.query("ROLLBACK");
+      client.release();
       return res.status(404).json({ error: "المساهم غير موجود" });
     }
 
     const reqShares = Number(purchaseRequest.requested_shares);
     const newShares = Number(shRows[0].current_shares) + reqShares;
 
-    await connection.query(
-      "UPDATE shareholders SET current_shares = ?, last_transaction_date = NOW() WHERE id = ?",
+    await client.query(
+      "UPDATE shareholders SET current_shares = $1, last_transaction_date = NOW() WHERE id = $2",
       [newShares, purchaseRequest.shareholder_id],
     );
 
     // Reduce company available shares
-    await connection.query(
-      "UPDATE company_settings SET available_shares = available_shares - ? WHERE id = 1",
+    await client.query(
+      "UPDATE company_settings SET available_shares = available_shares - $1 WHERE id = 1",
       [reqShares],
     );
 
-    // Record transaction (matching existing PURCHASE transaction pattern with all financial fields)
-    await connection.query(
+    // Record transaction
+    await client.query(
       `
             INSERT INTO share_transactions 
             (shareholder_id, sales_user_id, shares_added, purchase_price, current_price_at_transaction, amount_before_fee, fee_percentage, fee_amount, final_amount, transaction_type, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PURCHASE', 'COMPLETED')
+            VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, 'PURCHASE', 'COMPLETED')
         `,
       [
         purchaseRequest.shareholder_id,
-        null, // No sales user for direct shareholder purchase
         reqShares,
         purchaseRequest.share_price,
         purchaseRequest.share_price,
@@ -183,18 +182,19 @@ router.post("/:id/approve", requireAdmin, async (req, res) => {
     );
 
     // Approve request
-    await connection.query(
-      "UPDATE shareholder_purchase_requests SET status = ?, updated_at = NOW() WHERE id = ?",
+    await client.query(
+      "UPDATE shareholder_purchase_requests SET status = $1, updated_at = NOW() WHERE id = $2",
       ["APPROVED", requestId],
     );
 
-    await connection.commit();
-    connection.release();
+    await client.query("COMMIT");
+    client.release();
 
     res.json({ success: true, message: "تم اعتماد الطلب بنجاح" });
   } catch (error) {
-    await connection.rollback();
-    connection.release();
+    const client = await pool.connect();
+    await client.query("ROLLBACK");
+    client.release();
     console.error("Approve purchase error:", error);
     res.status(500).json({ error: "خطأ في الخادم الداخلي" });
   }
@@ -204,12 +204,12 @@ router.post("/:id/approve", requireAdmin, async (req, res) => {
 router.post("/:id/reject", requireAdmin, async (req, res) => {
   try {
     const requestId = req.params.id;
-    const [rows] = await pool.query(
-      'UPDATE shareholder_purchase_requests SET status = ?, updated_at = NOW() WHERE id = ? AND status = "PENDING"',
+    const { rowCount } = await pool.query(
+      "UPDATE shareholder_purchase_requests SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'PENDING'",
       ["REJECTED", requestId],
     );
 
-    if (rows.affectedRows === 0)
+    if (rowCount === 0)
       return res.status(400).json({ error: "لا يمكن رفض هذا الطلب" });
 
     res.json({ success: true, message: "تم رفض طلب الشراء" });

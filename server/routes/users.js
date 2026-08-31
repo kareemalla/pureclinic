@@ -18,14 +18,14 @@ router.get("/", requireAdmin, async (req, res) => {
     let params = [];
 
     if (search) {
-      sql += ` WHERE u.username LIKE ? OR s.full_name LIKE ? OR s.phone LIKE ? OR s.national_id LIKE ? OR CAST(s.id AS CHAR) LIKE ?`;
+      sql += ` WHERE u.username LIKE $1 OR s.full_name LIKE $2 OR s.phone LIKE $3 OR s.national_id LIKE $4 OR CAST(s.id AS TEXT) LIKE $5`;
       const searchTerm = `%${search}%`;
       params.push(searchTerm, searchTerm, searchTerm, searchTerm, searchTerm);
     }
 
     sql += " ORDER BY u.created_at DESC";
 
-    const [users] = await pool.query(sql, params);
+    const { rows: users } = await pool.query(sql, params);
     res.json(users);
   } catch (error) {
     console.error("Get users error:", error);
@@ -48,8 +48,8 @@ router.post("/", requireAdmin, async (req, res) => {
       return res.status(400.0).json({ error: "دور غير صالح" });
     }
 
-    const [existing] = await pool.query(
-      "SELECT id FROM users WHERE username = ?",
+    const { rows: existing } = await pool.query(
+      "SELECT id FROM users WHERE username = $1",
       [username],
     );
     if (existing.length > 0) {
@@ -59,7 +59,7 @@ router.post("/", requireAdmin, async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 10);
 
     await pool.query(
-      "INSERT INTO users (username, password_hash, role, shareholder_id) VALUES (?, ?, ?, ?)",
+      "INSERT INTO users (username, password_hash, role, shareholder_id) VALUES ($1, $2, $3, $4)",
       [username, passwordHash, role, shareholder_id || null],
     );
 
@@ -83,12 +83,12 @@ router.put("/:id", requireAdmin, async (req, res) => {
     if (password) {
       const passwordHash = await bcrypt.hash(password, 10);
       await pool.query(
-        "UPDATE users SET username = ?, password_hash = ?, role = ?, shareholder_id = ? WHERE id = ?",
+        "UPDATE users SET username = $1, password_hash = $2, role = $3, shareholder_id = $4 WHERE id = $5",
         [username, passwordHash, role, shareholder_id || null, userId],
       );
     } else {
       await pool.query(
-        "UPDATE users SET username = ?, role = ?, shareholder_id = ? WHERE id = ?",
+        "UPDATE users SET username = $1, role = $2, shareholder_id = $3 WHERE id = $4",
         [username, role, shareholder_id || null, userId],
       );
     }
@@ -106,7 +106,7 @@ router.delete("/:id", requireAdmin, async (req, res) => {
     const userId = req.params.id;
 
     // Prevent deleting self or last admin if needed, but simple delete is fine
-    await pool.query("DELETE FROM users WHERE id = ?", [userId]);
+    await pool.query("DELETE FROM users WHERE id = $1", [userId]);
     res.json({ message: "تم حذف الحساب بنجاح" });
   } catch (error) {
     console.error("Delete user error:", error);

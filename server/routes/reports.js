@@ -19,7 +19,7 @@ router.post("/generate-excel", requireAdmin, async (req, res) => {
       end_date,
     } = req.body || {};
 
-    const [settingsRows] = await pool.query(
+    const { rows: settingsRows } = await pool.query(
       "SELECT * FROM company_settings WHERE id = 1",
     );
     const settings = settingsRows[0];
@@ -27,8 +27,8 @@ router.post("/generate-excel", requireAdmin, async (req, res) => {
     // 1. Fetch Shareholders data with filters
     let shQuery = `
             SELECT s.*, 
-                   (s.current_shares / ? * 100) AS ownership_percentage,
-                   (s.current_shares * ?) AS current_total_value
+                   (s.current_shares / $1 * 100) AS ownership_percentage,
+                   (s.current_shares * $2) AS current_total_value
             FROM shareholders s
             WHERE 1=1
         `;
@@ -36,21 +36,21 @@ router.post("/generate-excel", requireAdmin, async (req, res) => {
 
     if (search_name) {
       shQuery +=
-        " AND (s.full_name LIKE ? OR s.phone LIKE ? OR s.national_id LIKE ?)";
+        " AND (s.full_name LIKE $3 OR s.phone LIKE $4 OR s.national_id LIKE $5)";
       const likeStr = `%${search_name}%`;
       shParams.push(likeStr, likeStr, likeStr);
     }
     if (min_shares !== undefined && min_shares !== "") {
-      shQuery += " AND s.current_shares >= ?";
+      shQuery += ` AND s.current_shares >= $${shParams.length + 1}`;
       shParams.push(Number(min_shares));
     }
     if (max_shares !== undefined && max_shares !== "") {
-      shQuery += " AND s.current_shares <= ?";
+      shQuery += ` AND s.current_shares <= $${shParams.length + 1}`;
       shParams.push(Number(max_shares));
     }
 
     shQuery += " ORDER BY s.created_at DESC";
-    const [shareholders] = await pool.query(shQuery, shParams);
+    const { rows: shareholders } = await pool.query(shQuery, shParams);
 
     // Evaluate ID Statuses for shareholders
     const evaluatedShareholders = shareholders.map((sh) => {
@@ -86,24 +86,24 @@ router.post("/generate-excel", requireAdmin, async (req, res) => {
     let txParams = [];
 
     if (transaction_status && transaction_status !== "ALL") {
-      txQuery += " AND t.status = ?";
+      txQuery += ` AND t.status = $${txParams.length + 1}`;
       txParams.push(transaction_status);
     }
     if (sales_user_id) {
-      txQuery += " AND t.sales_user_id = ?";
+      txQuery += ` AND t.sales_user_id = $${txParams.length + 1}`;
       txParams.push(sales_user_id);
     }
     if (start_date) {
-      txQuery += " AND t.created_at >= ?";
+      txQuery += ` AND t.created_at >= $${txParams.length + 1}`;
       txParams.push(start_date);
     }
     if (end_date) {
-      txQuery += " AND t.created_at <= ?";
+      txQuery += ` AND t.created_at <= $${txParams.length + 1}`;
       txParams.push(end_date + " 23:59:59");
     }
 
     txQuery += " ORDER BY t.created_at DESC";
-    const [transactions] = await pool.query(txQuery, txParams);
+    const { rows: transactions } = await pool.query(txQuery, txParams);
 
     // Create Workbook using ExcelJS
     const workbook = new ExcelJS.Workbook();
@@ -117,9 +117,7 @@ router.post("/generate-excel", requireAdmin, async (req, res) => {
     };
 
     // --- SHEET 1: Shareholders ---
-    const wsShareholders = workbook.addWorkbook
-      ? workbook.addWorksheet("المساهمون")
-      : workbook.addWorksheet("المساهمون");
+    const wsShareholders = workbook.addWorksheet("المساهمون");
     wsShareholders.views = [{ rightToLeft: true }];
     wsShareholders.columns = [
       { header: "الاسم الكامل", key: "full_name", width: 25 },

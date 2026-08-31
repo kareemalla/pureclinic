@@ -8,29 +8,29 @@ const router = express.Router();
 router.get("/", requireAdmin, async (req, res) => {
   try {
     const { search } = req.query;
-    const [settingsRows] = await pool.query(
+    const { rows: settingsRows } = await pool.query(
       "SELECT * FROM company_settings WHERE id = 1",
     );
     const settings = settingsRows[0];
 
     let sql = `
             SELECT s.*, 
-                   (s.current_shares / ? * 100) AS ownership_percentage,
-                   (s.current_shares * ?) AS current_total_value,
-                   DATEDIFF(s.id_expiration_date, CURDATE()) AS days_remaining
+                   (s.current_shares / $1 * 100) AS ownership_percentage,
+                   (s.current_shares * $2) AS current_total_value,
+                   (s.id_expiration_date - CURRENT_DATE) AS days_remaining
             FROM shareholders s
         `;
     let params = [settings.total_shares, settings.share_price];
 
     if (search) {
-      sql += ` WHERE s.full_name LIKE ? OR s.phone LIKE ? OR s.national_id LIKE ? OR CAST(s.id AS CHAR) LIKE ?`;
+      sql += ` WHERE s.full_name LIKE $3 OR s.phone LIKE $4 OR s.national_id LIKE $5 OR CAST(s.id AS TEXT) LIKE $6`;
       const searchTerm = `%${search}%`;
       params.push(searchTerm, searchTerm, searchTerm, searchTerm);
     }
 
     sql += " ORDER BY s.id_expiration_date ASC";
 
-    const [shareholders] = await pool.query(sql, params);
+    const { rows: shareholders } = await pool.query(sql, params);
 
     const evaluated = shareholders.map((sh) => {
       let status = "VALID";

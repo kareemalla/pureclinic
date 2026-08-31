@@ -19,7 +19,7 @@ router.get("/calculator", authenticateToken, async (req, res) => {
       return res.status(400.0).json({ error: "عدد الأسهم غير صالح" });
     }
 
-    const [settingsRows] = await pool.query(
+    const { rows: settingsRows } = await pool.query(
       "SELECT * FROM company_settings WHERE id = 1",
     );
     const settings = settingsRows[0];
@@ -79,7 +79,7 @@ router.post(
       }
 
       // Get current company settings
-      const [settingsRows] = await pool.query(
+      const { rows: settingsRows } = await pool.query(
         "SELECT * FROM company_settings WHERE id = 1",
       );
       const settings = settingsRows[0];
@@ -100,8 +100,8 @@ router.post(
       let idExp = id_expiration_date;
 
       if (existing_shareholder_id) {
-        const [shRows] = await pool.query(
-          "SELECT * FROM shareholders WHERE id = ?",
+        const { rows: shRows } = await pool.query(
+          "SELECT * FROM shareholders WHERE id = $1",
           [existing_shareholder_id],
         );
         if (shRows.length > 0) {
@@ -132,7 +132,7 @@ router.post(
         `
             INSERT INTO payment_requests 
             (customer_name, phone, national_id, id_expiration_date, id_card_image_path, requested_shares, share_price, fee_percentage, amount_before_fee, fee_amount, final_amount, ownership_percentage, sales_user_id, existing_shareholder_id, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING')
         `,
         [
           name,
@@ -175,7 +175,7 @@ router.get("/payment-requests", authenticateToken, async (req, res) => {
     let params = [];
 
     if (req.user.role === "SALES") {
-      query += " WHERE pr.sales_user_id = ?";
+      query += " WHERE pr.sales_user_id = $1";
       params.push(req.user.id);
     } else if (req.user.role !== "ADMIN") {
       return res.status(403.0).json({ error: "صلاحيات غير كافية" });
@@ -183,7 +183,7 @@ router.get("/payment-requests", authenticateToken, async (req, res) => {
 
     query += " ORDER BY pr.created_at DESC";
 
-    const [requests] = await pool.query(query, params);
+    const { rows: requests } = await pool.query(query, params);
     res.json(requests);
   } catch (error) {
     console.error("List payment requests error:", error);
@@ -195,12 +195,12 @@ router.get("/payment-requests", authenticateToken, async (req, res) => {
 router.get("/payment-requests/:id", authenticateToken, async (req, res) => {
   try {
     const requestId = req.params.id;
-    const [rows] = await pool.query(
+    const { rows } = await pool.query(
       `
             SELECT pr.*, u.username as sales_username 
             FROM payment_requests pr
             LEFT JOIN users u ON pr.sales_user_id = u.id
-            WHERE pr.id = ?
+            WHERE pr.id = $1
         `,
       [requestId],
     );
@@ -231,8 +231,8 @@ router.get("/payment-requests/:id", authenticateToken, async (req, res) => {
 router.get("/payment-requests/:id/image", requireAdmin, async (req, res) => {
   try {
     const requestId = req.params.id;
-    const [rows] = await pool.query(
-      "SELECT id_card_image_path FROM payment_requests WHERE id = ?",
+    const { rows } = await pool.query(
+      "SELECT id_card_image_path FROM payment_requests WHERE id = $1",
       [requestId],
     );
 
@@ -256,35 +256,35 @@ router.get("/payment-requests/:id/image", requireAdmin, async (req, res) => {
 
 // 6. Approve Payment Request (Admin only)
 router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
-  const connection = await pool.getConnection();
+  const client = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await client.query("BEGIN");
 
     const requestId = req.params.id;
 
     // Get payment request with lock
-    const [reqRows] = await connection.query(
-      "SELECT * FROM payment_requests WHERE id = ? FOR UPDATE",
+    const { rows: reqRows } = await client.query(
+      "SELECT * FROM payment_requests WHERE id = $1 FOR UPDATE",
       [requestId],
     );
     if (reqRows.length === 0) {
-      await connection.rollback();
-      connection.release();
+      await client.query("ROLLBACK");
+      client.release();
       return res.status(404.0).json({ error: "طلب الدفع غير موجود" });
     }
 
     const paymentRequest = reqRows[0];
 
     if (paymentRequest.status !== "PENDING") {
-      await connection.rollback();
-      connection.release();
+      await client.query("ROLLBACK");
+      client.release();
       return res
         .status(400.0)
         .json({ error: "هذا الطلب تم التعامل معه بالفعل." });
     }
 
     // Get current company settings with lock
-    const [settingsRows] = await connection.query(
+    const { rows: settingsRows } = await client.query(
       "SELECT * FROM company_settings WHERE id = 1 FOR UPDATE",
     );
     const settings = settingsRows[0];
@@ -293,8 +293,8 @@ router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
 
     // Validate available shares again
     if (reqShares > Number(settings.available_shares)) {
-      await connection.rollback();
-      connection.release();
+      await client.query("ROLLBACK");
+      client.release();
       return res
         .status(400.0)
         .json({ error: "لا يمكن تأكيد الطلب لأن عدد الأسهم المتاحة تغير." });
@@ -305,58 +305,59 @@ router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
 
     if (shareholderId) {
       // Update existing shareholder
-      const [shRows] = await connection.query(
-        "SELECT * FROM shareholders WHERE id = ? FOR UPDATE",
+      const { rows: shRows } = await client.query(
+        "SELECT * FROM shareholders WHERE id = $1 FOR UPDATE",
         [shareholderId],
       );
       if (shRows.length === 0) {
-        await connection.rollback();
-        connection.release();
+        await client.query("ROLLBACK");
+        client.release();
         return res.status(404.0).json({ error: "المساهم المرتبط غير موجود" });
       }
       const shareholder = shRows[0];
       const newShares = Number(shareholder.current_shares) + reqShares;
       const firstInv = shareholder.first_investment_date || now;
 
-      await connection.query(
+      await client.query(
         `
                 UPDATE shareholders 
-                SET current_shares = ?, first_investment_date = ?, last_transaction_date = ?
-                WHERE id = ?
+                SET current_shares = $1, first_investment_date = $2, last_transaction_date = $3
+                WHERE id = $4
             `,
         [newShares, firstInv, now, shareholderId],
       );
     } else {
       // Check if shareholder with national_id already exists
-      const [existingSh] = await connection.query(
-        "SELECT id FROM shareholders WHERE national_id = ?",
+      const { rows: existingSh } = await client.query(
+        "SELECT id FROM shareholders WHERE national_id = $1",
         [paymentRequest.national_id],
       );
       if (existingSh.length > 0) {
         shareholderId = existingSh[0].id;
-        const [shRows] = await connection.query(
-          "SELECT * FROM shareholders WHERE id = ? FOR UPDATE",
+        const { rows: shRows } = await client.query(
+          "SELECT * FROM shareholders WHERE id = $1 FOR UPDATE",
           [shareholderId],
         );
         const shareholder = shRows[0];
         const newShares = Number(shareholder.current_shares) + reqShares;
         const firstInv = shareholder.first_investment_date || now;
 
-        await connection.query(
+        await client.query(
           `
                     UPDATE shareholders 
-                    SET current_shares = ?, first_investment_date = ?, last_transaction_date = ?
-                    WHERE id = ?
+                    SET current_shares = $1, first_investment_date = $2, last_transaction_date = $3
+                    WHERE id = $4
                 `,
           [newShares, firstInv, now, shareholderId],
         );
       } else {
         // Create new shareholder profile
-        const [result] = await connection.query(
+        const { rows: result } = await client.query(
           `
                     INSERT INTO shareholders 
                     (full_name, phone, national_id, id_expiration_date, current_shares, first_investment_date, last_transaction_date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    RETURNING id
                 `,
           [
             paymentRequest.customer_name,
@@ -368,22 +369,22 @@ router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
             now,
           ],
         );
-        shareholderId = result.insertId;
+        shareholderId = result[0].id;
       }
     }
 
     // Reduce available shares
-    await connection.query(
-      "UPDATE company_settings SET available_shares = available_shares - ? WHERE id = 1",
+    await client.query(
+      "UPDATE company_settings SET available_shares = available_shares - $1 WHERE id = 1",
       [reqShares],
     );
 
     // Record share transaction preserving historical share price and fee percentage
-    await connection.query(
+    await client.query(
       `
             INSERT INTO share_transactions 
             (shareholder_id, sales_user_id, shares_added, purchase_price, current_price_at_transaction, amount_before_fee, fee_percentage, fee_amount, final_amount, transaction_type, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PURCHASE', 'COMPLETED')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PURCHASE', 'COMPLETED')
         `,
       [
         shareholderId,
@@ -399,8 +400,8 @@ router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
     );
 
     // Mark payment request as APPROVED
-    await connection.query(
-      "UPDATE payment_requests SET status = ? WHERE id = ?",
+    await client.query(
+      "UPDATE payment_requests SET status = $1 WHERE id = $2",
       ["APPROVED", requestId],
     );
 
@@ -412,13 +413,14 @@ router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
       fs.unlinkSync(paymentRequest.id_card_image_path);
     }
 
-    await connection.commit();
-    connection.release();
+    await client.query("COMMIT");
+    client.release();
 
     res.json({ message: "تم تأكيد طلب الدفع بنجاح وتحديث أسهم المساهم" });
   } catch (error) {
-    await connection.rollback();
-    connection.release();
+    const client = await pool.connect();
+    await client.query("ROLLBACK");
+    client.release();
     console.error("Approve payment request error:", error);
     res.status(500.0).json({ error: "خطأ في الخادم الداخلي" });
   }
@@ -428,8 +430,8 @@ router.post("/payment-requests/:id/approve", requireAdmin, async (req, res) => {
 router.post("/payment-requests/:id/reject", requireAdmin, async (req, res) => {
   try {
     const requestId = req.params.id;
-    const [rows] = await pool.query(
-      "SELECT * FROM payment_requests WHERE id = ?",
+    const { rows } = await pool.query(
+      "SELECT * FROM payment_requests WHERE id = $1",
       [requestId],
     );
 
@@ -446,7 +448,7 @@ router.post("/payment-requests/:id/reject", requireAdmin, async (req, res) => {
     }
 
     // Mark as REJECTED
-    await pool.query("UPDATE payment_requests SET status = ? WHERE id = ?", [
+    await pool.query("UPDATE payment_requests SET status = $1 WHERE id = $2", [
       "REJECTED",
       requestId,
     ]);

@@ -19,7 +19,7 @@ router.post("/login", async (req, res) => {
         .json({ error: "اسم المستخدم وكلمة المرور مطلوبان" });
     }
 
-    const [rows] = await pool.query("SELECT * FROM users WHERE username = ?", [
+    const { rows } = await pool.query("SELECT * FROM users WHERE username = $1", [
       username,
     ]);
     if (rows.length === 0) {
@@ -76,8 +76,8 @@ router.post("/logout", (req, res) => {
 // Get current user
 router.get("/me", authenticateToken, async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      "SELECT id, username, role, shareholder_id FROM users WHERE id = ?",
+    const { rows } = await pool.query(
+      "SELECT id, username, role, shareholder_id FROM users WHERE id = $1",
       [req.user.id],
     );
     if (rows.length === 0) {
@@ -100,7 +100,7 @@ router.put("/change-password", authenticateToken, async (req, res) => {
         .json({ error: "كلمة المرور الحالية والجديدة مطلوبتان" });
     }
 
-    const [rows] = await pool.query("SELECT * FROM users WHERE id = ?", [
+    const { rows } = await pool.query("SELECT * FROM users WHERE id = $1", [
       req.user.id,
     ]);
     const user = rows[0];
@@ -111,7 +111,7 @@ router.put("/change-password", authenticateToken, async (req, res) => {
     }
 
     const newHash = await bcrypt.hash(newPassword, 10);
-    await pool.query("UPDATE users SET password_hash = ? WHERE id = ?", [
+    await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [
       newHash,
       req.user.id,
     ]);
